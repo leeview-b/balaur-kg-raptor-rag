@@ -1,6 +1,11 @@
 # Build output
 /bin/
 
+# SQLite database files
+*.db
+*.db-wal
+*.db-shm
+
 # Test & coverage artifacts
 *.test
 *.out

@@ -16,6 +16,7 @@ import (
 
 	"github.com/liviubutan/balaur-kg-raptor-rag/internal/config"
 	"github.com/liviubutan/balaur-kg-raptor-rag/internal/llm"
+	"github.com/liviubutan/balaur-kg-raptor-rag/internal/storage"
 )
 
 // maxRequestBytes caps the size of a request body to protect against memory
@@ -35,13 +36,20 @@ func run() error {
 		return fmt.Errorf("loading config: %w", err)
 	}
 
+	db, err := storage.NewDB(cfg.Database.Path)
+	if err != nil {
+		return fmt.Errorf("initializing database: %w", err)
+	}
+	defer db.Close()
+	repo := storage.NewRepository(db)
+
 	router := llm.NewRouter(cfg.LLM.Default)
 
 	if oc, ok := cfg.LLM.Providers["ollama"]; ok {
 		router.Register(llm.NewOllamaProvider(oc.BaseURL, oc.CompletionModel, oc.EmbeddingModel))
 	}
 
-	srv := &server{router: router, defaultProvider: cfg.LLM.Default}
+	srv := &server{router: router, repo: repo, defaultProvider: cfg.LLM.Default}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", srv.handleHealth)
@@ -98,13 +106,28 @@ func run() error {
 // server holds the dependencies shared across HTTP handlers.
 type server struct {
 	router          *llm.Router
+	repo            *storage.Repository
 	defaultProvider string
 }
 
-func (s *server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{
-		"status":           "ok",
-		"default_provider": s.defaultProvider,
+// healthResponse is the payload returned by the health endpoint. It preserves
+// the original status/default_provider shape and adds live database stats.
+type healthResponse struct {
+	Status          string          `json:"status"`
+	DefaultProvider string          `json:"default_provider"`
+	DB              *storage.DBStats `json:"db"`
+}
+
+func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	stats, err := s.repo.GetStats(r.Context())
+	if err != nil {
+		writeServerError(w, fmt.Errorf("gathering db stats: %w", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, healthResponse{
+		Status:          "ok",
+		DefaultProvider: s.defaultProvider,
+		DB:              stats,
 	})
 }
 
