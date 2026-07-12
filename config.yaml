@@ -1,6 +1,9 @@
 server:
   port: 8080
 
+database:
+  path: balaur.db
+
 llm:
   default: ollama
   providers:

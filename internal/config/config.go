@@ -12,13 +12,19 @@ import (
 
 // Config is the top-level application configuration.
 type Config struct {
-	Server ServerConfig `yaml:"server"`
-	LLM    LLMConfig    `yaml:"llm"`
+	Server   ServerConfig   `yaml:"server"`
+	Database DatabaseConfig `yaml:"database"`
+	LLM      LLMConfig      `yaml:"llm"`
 }
 
 // ServerConfig holds HTTP server settings.
 type ServerConfig struct {
 	Port int `yaml:"port"`
+}
+
+// DatabaseConfig holds settings for the SQLite storage layer.
+type DatabaseConfig struct {
+	Path string `yaml:"path"`
 }
 
 // LLMConfig describes the available LLM providers and which one is used by default.
@@ -51,7 +57,33 @@ func Load(path string) (*Config, error) {
 
 	resolveEnv(&cfg)
 
+	if err := cfg.validate(); err != nil {
+		return nil, fmt.Errorf("validating config file %q: %w", path, err)
+	}
+
 	return &cfg, nil
+}
+
+// validate performs lightweight sanity checks so a malformed config fails fast
+// at startup with a clear message, rather than surfacing as an obscure runtime
+// error later.
+func (c *Config) validate() error {
+	if c.Server.Port <= 0 || c.Server.Port > 65535 {
+		return fmt.Errorf("server.port must be between 1 and 65535, got %d", c.Server.Port)
+	}
+	if c.Database.Path == "" {
+		return fmt.Errorf("database.path must not be empty")
+	}
+	if c.LLM.Default == "" {
+		return fmt.Errorf("llm.default must name a provider")
+	}
+	if len(c.LLM.Providers) == 0 {
+		return fmt.Errorf("llm.providers must define at least one provider")
+	}
+	if _, ok := c.LLM.Providers[c.LLM.Default]; !ok {
+		return fmt.Errorf("llm.default %q has no matching entry in llm.providers", c.LLM.Default)
+	}
+	return nil
 }
 
 // resolveEnv walks configuration values and replaces any ${ENV_VAR} reference
