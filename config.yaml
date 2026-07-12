@@ -1,0 +1,17 @@
+server:
+  port: 8080
+
+llm:
+  default: ollama
+  providers:
+    ollama:
+      base_url: http://localhost:11434
+      completion_model: gemma3:4b
+      embedding_model: nomic-embed-text
+    bedrock:
+      region: us-east-1
+      completion_model: anthropic.claude-3-haiku-20240307-v1:0
+      embedding_model: amazon.titan-embed-text-v2:0
+    anthropic:
+      api_key: ${ANTHROPIC_API_KEY}
+      completion_model: claude-sonnet-4-6
