@@ -642,6 +642,13 @@ func (r *Repository) GetRelationshipsByEntity(ctx context.Context, entityID stri
 	return result, rows.Err()
 }
 
+// ListAllRelationships returns every relationship in the table in a single
+// query. It exists to let the in-memory graph load all edges without the N+1
+// query pattern of calling GetRelationshipsByEntity per node.
+func (r *Repository) ListAllRelationships(ctx context.Context) ([]Relationship, error) {
+	return r.queryRelationships(ctx, ``)
+}
+
 // GetRelationshipCount returns the total number of relationships.
 func (r *Repository) GetRelationshipCount(ctx context.Context) (int, error) {
 	var count int

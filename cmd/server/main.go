@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/liviubutan/balaur-kg-raptor-rag/internal/config"
+	"github.com/liviubutan/balaur-kg-raptor-rag/internal/graph"
 	"github.com/liviubutan/balaur-kg-raptor-rag/internal/llm"
 	"github.com/liviubutan/balaur-kg-raptor-rag/internal/storage"
 )
@@ -49,12 +50,26 @@ func run() error {
 		router.Register(llm.NewOllamaProvider(oc.BaseURL, oc.CompletionModel, oc.EmbeddingModel))
 	}
 
-	srv := &server{router: router, repo: repo, defaultProvider: cfg.LLM.Default}
+	kg := graph.NewGraph()
+	if err := kg.LoadFromDB(context.Background(), repo); err != nil {
+		return fmt.Errorf("loading knowledge graph: %w", err)
+	}
+	slog.Info("knowledge graph ready", "nodes", kg.NodeCount(), "edges", kg.EdgeCount())
+
+	srv := &server{router: router, repo: repo, graph: kg, defaultProvider: cfg.LLM.Default}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", srv.handleHealth)
 	mux.HandleFunc("POST /api/test/complete", srv.handleComplete)
 	mux.HandleFunc("POST /api/test/embed", srv.handleEmbed)
+
+	mux.HandleFunc("POST /api/ingest/stix", srv.handleIngestSTIX)
+	mux.HandleFunc("GET /api/graph/stats", srv.handleGraphStats)
+	mux.HandleFunc("GET /api/graph/entities", srv.handleGraphEntities)
+	mux.HandleFunc("GET /api/graph/search", srv.handleGraphSearch)
+	mux.HandleFunc("GET /api/graph/entity/{id}", srv.handleGraphEntity)
+	mux.HandleFunc("GET /api/graph/traverse", srv.handleGraphTraverse)
+	mux.HandleFunc("GET /api/graph/path", srv.handleGraphPath)
 
 	// logRequests is outermost so it records every request, including those
 	// rejected by the body-size limit.
@@ -107,14 +122,15 @@ func run() error {
 type server struct {
 	router          *llm.Router
 	repo            *storage.Repository
+	graph           *graph.Graph
 	defaultProvider string
 }
 
 // healthResponse is the payload returned by the health endpoint. It preserves
 // the original status/default_provider shape and adds live database stats.
 type healthResponse struct {
-	Status          string          `json:"status"`
-	DefaultProvider string          `json:"default_provider"`
+	Status          string           `json:"status"`
+	DefaultProvider string           `json:"default_provider"`
 	DB              *storage.DBStats `json:"db"`
 }
 
