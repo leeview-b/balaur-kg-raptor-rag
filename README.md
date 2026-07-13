@@ -22,9 +22,11 @@ Built and working today:
 
 - **Storage (SQLite)** — schema, migrations, and a repository covering documents, chunks, entities, relationships, RAPTOR clusters, feedback, and query metrics. Embeddings are stored as BLOBs. The database is created automatically on first run.
 - **LLM layer** — a provider-agnostic `Provider` interface and `Router` that dispatches completion/embedding calls to a named backend. Ollama is the only backend wired up so far, talking to a local instance over its REST API using only the standard library.
-- **HTTP server** — `net/http`, no framework. Serves a health endpoint (with live DB stats) and temporary endpoints for exercising the LLM layer. Per-call token usage and latency are emitted as structured `slog` logs; graceful shutdown on SIGINT/SIGTERM.
+- **STIX ingestion** — parses the MITRE ATT&CK `enterprise-attack.json` (STIX 2.1 bundle) into entities and relationships. It maps STIX object and relationship types onto the storage enums, prepends ATT&CK IDs to technique names (`T1566.001 - Spearphishing Attachment`), skips revoked/deprecated objects and dangling references, and chunks each entity description for later embedding. Re-ingesting the same file is a no-op — entities and edges are deduplicated.
+- **Knowledge graph** — a thread-safe, in-memory adjacency list built from the stored entities and relationships. Supports direction-aware BFS traversal with a depth limit (outgoing, incoming, or both), multi-seed subgraph expansion, shortest-path finding, and scored name/type/ATT&CK-ID search. Reloaded from the database after each ingestion.
+- **HTTP server** — `net/http`, no framework. Serves a health endpoint (with live DB stats), the STIX ingestion and graph query endpoints, and temporary endpoints for exercising the LLM layer. Graph endpoints return D3.js-ready `nodes`/`edges` JSON. Per-call token usage and latency are emitted as structured `slog` logs; graceful shutdown on SIGINT/SIGTERM.
 
-Ingestion, graph traversal, RAPTOR clustering, and the query pipeline are not built yet — see the [Roadmap](#roadmap).
+RAPTOR clustering, embedding generation, and the query pipeline are not built yet — see the [Roadmap](#roadmap).
 
 ## Quick Start
 
@@ -73,10 +75,36 @@ curl http://localhost:8080/api/health
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/health` | Health check with live database stats |
+| POST | `/api/ingest/stix` | Ingest a STIX file (`{"filepath": "..."}`); returns an ingestion summary and reloads the graph |
+| GET | `/api/graph/stats` | Node/edge counts and a per-type entity breakdown |
+| GET | `/api/graph/entities` | List entities; optional `?type=` filter and `?limit=&offset=` pagination |
+| GET | `/api/graph/search` | Search entities by name or ATT&CK ID (`?q=APT29&limit=10`) |
+| GET | `/api/graph/entity/{id}` | An entity plus its 1-hop neighborhood, as D3.js `nodes`/`edges` |
+| GET | `/api/graph/traverse` | BFS from a start node (`?start={id}&depth=2&direction=outgoing\|incoming\|both`, direction defaults to `both`) |
+| GET | `/api/graph/path` | Shortest path between two nodes (`?from={id}&to={id}`) |
 | POST | `/api/test/complete` | Run an LLM completion (temporary verification endpoint) |
 | POST | `/api/test/embed` | Generate an embedding (temporary verification endpoint) |
 
 Both `test` endpoints accept an optional `"provider"` field; when omitted, the default provider from `config.yaml` is used.
+
+Graph endpoints return errors as `{"error": "message"}` with predictable status codes: **400** for bad or missing parameters, **404** for an unknown entity/node, **422** for a valid request that cannot be fulfilled (e.g. no path between two nodes), and **500** for internal errors.
+
+### Ingesting ATT&CK data
+
+Download the STIX bundle from the [MITRE ATT&CK STIX repo](https://github.com/mitre-attack/attack-stix-data) (the `enterprise-attack/` directory), then ingest it:
+
+```bash
+curl -X POST http://localhost:8080/api/ingest/stix \
+  -H "Content-Type: application/json" \
+  -d '{"filepath": "data/stix/enterprise-attack.json"}'
+```
+
+On MITRE ATT&CK Enterprise v19.1 (~51 MB) this loads ~1,800 entities and ~20,000 relationships (after filtering ~400 revoked/deprecated objects and ~850 dangling references); ingestion and the in-memory graph load take well under a second. Then explore the graph:
+
+```bash
+curl "http://localhost:8080/api/graph/search?q=APT29&limit=5"
+curl "http://localhost:8080/api/graph/traverse?start={apt29-id}&depth=2&direction=outgoing"
+```
 
 ## Configuration
 
@@ -116,7 +144,7 @@ Any value of the form `${ENV_VAR}` is resolved from the environment at load time
 
 - [x] Phase 1: LLM Middleware (provider-agnostic interface, Ollama client)
 - [x] Phase 2: Storage Layer 
-- [ ] Phase 3: STIX Ingestion + Knowledge Graph
+- [x] Phase 3: STIX Ingestion + Knowledge Graph
 - [ ] Phase 4: Markdown Ingestion + RAPTOR Tree
 - [ ] Phase 5: Retrieval and Query Pipeline
 - [ ] Phase 6: Feedback and metrics
