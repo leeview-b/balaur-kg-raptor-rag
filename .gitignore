@@ -6,6 +6,10 @@
 *.db-wal
 *.db-shm
 
+# Downloaded adversary emulation reports (keep the README with instructions)
+/data/reports/*.md
+!/data/reports/README.md
+
 # Test & coverage artifacts
 *.test
 *.out

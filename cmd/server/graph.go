@@ -86,6 +86,11 @@ func toGraphResponse(res *graph.TraversalResult) graphResponse {
 	return out
 }
 
+// defaultStixDir is the base directory STIX bundles must live under. Any request
+// path is constrained to this directory (see resolvePathWithin), the same guard
+// applied to Markdown ingest.
+const defaultStixDir = "data/stix"
+
 // ingestSTIXRequest is the body for POST /api/ingest/stix. Filepath is a pointer
 // so a missing field (nil) is distinguishable from a present-but-empty string.
 type ingestSTIXRequest struct {
@@ -96,7 +101,21 @@ type ingestSTIXRequest struct {
 // graph so subsequent queries see the new data. It distinguishes user errors
 // (missing/empty/nonexistent filepath → 4xx) from internal ingestion failures
 // (DB/parse errors → 500) by validating and stat-ing the path before ingesting.
+//
+// filepath is fully attacker-controlled, so — exactly like Markdown ingest — it
+// is constrained to the STIX base directory before the filesystem is touched;
+// otherwise it is an arbitrary-file-read primitive whose contents later surface
+// via graph/RAG retrieval. Ingestion also shares the single-flight lock because
+// it mutates global DB state and reloads the graph (see ingestMu).
 func (s *server) handleIngestSTIX(w http.ResponseWriter, r *http.Request) {
+	// Single-flight: reject concurrent ingests rather than racing the graph
+	// reload and miscounting RelationshipsStored (a non-concurrency-safe delta).
+	if !ingestMu.TryLock() {
+		writeError(w, http.StatusConflict, errors.New("an ingest is already in progress"))
+		return
+	}
+	defer ingestMu.Unlock()
+
 	var req ingestSTIXRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -105,9 +124,10 @@ func (s *server) handleIngestSTIX(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("filepath is required"))
 		return
 	}
-	path := *req.Filepath
-	if path == "" {
-		writeError(w, http.StatusBadRequest, errors.New("filepath must not be empty"))
+
+	path, err := resolvePathWithin(*req.Filepath, s.stixDir)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
 		return
 	}
 	// A missing/unreadable file is a user error; catch it here so a genuine
@@ -229,7 +249,7 @@ func (s *server) handleGraphTraverse(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("query parameter start is required"))
 		return
 	}
-	direction, ok := parseDirection(q.Get("direction"))
+	direction, ok := graph.ParseDirection(q.Get("direction"))
 	if !ok {
 		writeError(w, http.StatusBadRequest,
 			errors.New("direction must be one of outgoing, incoming, both"))
@@ -273,21 +293,6 @@ func writeGraphError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusUnprocessableEntity, err)
 	default:
 		writeServerError(w, err)
-	}
-}
-
-// parseDirection maps a query-parameter string to a graph.Direction. An empty
-// value defaults to DirBoth; any other unrecognized value is rejected (ok=false).
-func parseDirection(s string) (graph.Direction, bool) {
-	switch s {
-	case "", string(graph.DirBoth):
-		return graph.DirBoth, true
-	case string(graph.DirOutgoing):
-		return graph.DirOutgoing, true
-	case string(graph.DirIncoming):
-		return graph.DirIncoming, true
-	default:
-		return "", false
 	}
 }
 

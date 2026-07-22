@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,17 @@ import (
 // maxRequestBytes caps the size of a request body to protect against memory
 // exhaustion from oversized or malicious payloads.
 const maxRequestBytes = 1 << 20 // 1 MiB
+
+// HTTP server timeouts guard against slow-client and connection-exhaustion
+// attacks. WriteTimeout is a backstop for ordinary responses; the Markdown
+// ingest handler clears its own write deadline (via http.ResponseController)
+// because embedding can take several minutes.
+const (
+	readHeaderTimeout = 5 * time.Second
+	readTimeout       = 30 * time.Second
+	writeTimeout      = 60 * time.Second
+	idleTimeout       = 120 * time.Second
+)
 
 func main() {
 	if err := run(); err != nil {
@@ -45,9 +57,12 @@ func run() error {
 	repo := storage.NewRepository(db)
 
 	router := llm.NewRouter(cfg.LLM.Default)
-
-	if oc, ok := cfg.LLM.Providers["ollama"]; ok {
-		router.Register(llm.NewOllamaProvider(oc.BaseURL, oc.CompletionModel, oc.EmbeddingModel))
+	registered := registerProviders(router, cfg.LLM.Providers)
+	// config validation guarantees the default has a config entry, but not that
+	// it has an implementation. Fail fast rather than serving with a nil default
+	// provider that would only surface at the first LLM call.
+	if router.DefaultProvider() == nil {
+		return fmt.Errorf("default llm provider %q is configured but not implemented", cfg.LLM.Default)
 	}
 
 	kg := graph.NewGraph()
@@ -56,14 +71,29 @@ func run() error {
 	}
 	slog.Info("knowledge graph ready", "nodes", kg.NodeCount(), "edges", kg.EdgeCount())
 
-	srv := &server{router: router, repo: repo, graph: kg, defaultProvider: cfg.LLM.Default}
+	srv := &server{
+		router:          router,
+		repo:            repo,
+		graph:           kg,
+		defaultProvider: cfg.LLM.Default,
+		reportsDir:      defaultReportsDir,
+		stixDir:         defaultStixDir,
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", srv.handleHealth)
-	mux.HandleFunc("POST /api/test/complete", srv.handleComplete)
-	mux.HandleFunc("POST /api/test/embed", srv.handleEmbed)
+
+	// The /api/test/* endpoints run arbitrary prompts/text through the configured
+	// LLM (a cost-amplification and DoS surface), so they are debug-only and
+	// registered only when explicitly enabled. Default off = secure default.
+	if cfg.Server.EnableDebugEndpoints {
+		mux.HandleFunc("POST /api/test/complete", srv.handleComplete)
+		mux.HandleFunc("POST /api/test/embed", srv.handleEmbed)
+		slog.Warn("debug endpoints enabled — /api/test/* run arbitrary prompts through the LLM; do not enable on an exposed deployment")
+	}
 
 	mux.HandleFunc("POST /api/ingest/stix", srv.handleIngestSTIX)
+	mux.HandleFunc("POST /api/ingest/markdown", srv.handleIngestMarkdown)
 	mux.HandleFunc("GET /api/graph/stats", srv.handleGraphStats)
 	mux.HandleFunc("GET /api/graph/entities", srv.handleGraphEntities)
 	mux.HandleFunc("GET /api/graph/search", srv.handleGraphSearch)
@@ -71,20 +101,27 @@ func run() error {
 	mux.HandleFunc("GET /api/graph/traverse", srv.handleGraphTraverse)
 	mux.HandleFunc("GET /api/graph/path", srv.handleGraphPath)
 
+	// Auth is innermost of the cross-cutting layers so rejected requests are
+	// still size-limited and logged. When no key is configured the server runs
+	// open (localhost dev default) with a startup warning.
+	var handler http.Handler = mux
+	if cfg.Server.APIKey != "" {
+		handler = requireAPIKey(cfg.Server.APIKey, handler)
+		slog.Info("API-key authentication enabled")
+	} else {
+		slog.Warn("no server.api_key configured — all endpoints are unauthenticated; set one (behind TLS) before exposing beyond localhost")
+	}
 	// logRequests is outermost so it records every request, including those
-	// rejected by the body-size limit.
-	handler := logRequests(limitBody(mux))
+	// rejected by the body-size limit or the auth layer.
+	handler = logRequests(limitBody(handler))
 
 	httpServer := &http.Server{
-		Addr:    fmt.Sprintf(":%d", cfg.Server.Port),
-		Handler: handler,
-	}
-
-	registered := make([]string, 0, len(cfg.LLM.Providers))
-	for name := range cfg.LLM.Providers {
-		if _, err := router.GetProvider(name); err == nil {
-			registered = append(registered, name)
-		}
+		Addr:              fmt.Sprintf(":%d", cfg.Server.Port),
+		Handler:           handler,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       idleTimeout,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -124,6 +161,8 @@ type server struct {
 	repo            *storage.Repository
 	graph           *graph.Graph
 	defaultProvider string
+	reportsDir      string // base directory Markdown ingest paths are constrained to
+	stixDir         string // base directory STIX ingest paths are constrained to
 }
 
 // healthResponse is the payload returned by the health endpoint. It preserves
@@ -146,6 +185,14 @@ func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		DB:              stats,
 	})
 }
+
+// Defaults for the /api/test/* debug endpoints, which exercise the LLM
+// middleware without the full RAG pipeline.
+const (
+	testCompletionMaxTokens   = 1024
+	testCompletionTemperature = 0.7
+	embedPreviewDims          = 5 // leading dimensions echoed back by /api/test/embed
+)
 
 type completeRequest struct {
 	Prompt   string `json:"prompt"`
@@ -170,8 +217,8 @@ func (s *server) handleComplete(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := provider.Complete(r.Context(), llm.CompletionRequest{
 		UserPrompt:  req.Prompt,
-		MaxTokens:   1024,
-		Temperature: 0.7,
+		MaxTokens:   testCompletionMaxTokens,
+		Temperature: testCompletionTemperature,
 	})
 	if err != nil {
 		writeServerError(w, fmt.Errorf("completion via %q: %w", provider.Name(), err))
@@ -220,14 +267,38 @@ func (s *server) handleEmbed(w http.ResponseWriter, r *http.Request) {
 
 	vec := embeddings[0]
 	preview := vec
-	if len(preview) > 5 {
-		preview = preview[:5]
+	if len(preview) > embedPreviewDims {
+		preview = preview[:embedPreviewDims]
 	}
 
 	writeJSON(w, http.StatusOK, embedResponse{
 		Model:      provider.Name(),
 		Dimensions: len(vec),
 		Preview:    preview,
+	})
+}
+
+// requireAPIKey enforces a static bearer token on every endpoint except the
+// health probe (which stays open for liveness checks). The comparison is
+// constant-time to avoid leaking the key through response timing.
+//
+// This is a minimal perimeter, not a substitute for transport security: because
+// there is no in-process TLS, the key travels in the clear unless a terminating
+// proxy (nginx/Caddy/ALB) fronts the server. Enable it — behind such a proxy —
+// before this is reachable from anywhere but localhost.
+func requireAPIKey(key string, next http.Handler) http.Handler {
+	want := []byte("Bearer " + key)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/health" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		got := []byte(r.Header.Get("Authorization"))
+		if subtle.ConstantTimeCompare(got, want) != 1 {
+			writeError(w, http.StatusUnauthorized, errors.New("missing or invalid API key"))
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 

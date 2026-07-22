@@ -14,6 +14,25 @@ const (
 	DirBoth     Direction = "both"     // follow all edges, treating them as undirected
 )
 
+// ParseDirection converts an external (e.g. query-parameter) string into a
+// Direction. An empty string defaults to DirBoth; any other unrecognized value
+// yields ok=false. Keeping the string↔enum mapping beside the type keeps the
+// valid set in one place rather than scattered across HTTP handlers.
+func ParseDirection(s string) (Direction, bool) {
+	switch s {
+	case "":
+		return DirBoth, true
+	case string(DirOutgoing):
+		return DirOutgoing, true
+	case string(DirIncoming):
+		return DirIncoming, true
+	case string(DirBoth):
+		return DirBoth, true
+	default:
+		return "", false
+	}
+}
+
 // Traversal errors, wrapped by the traversal methods so HTTP handlers can map
 // them to status codes via errors.Is without matching on message text.
 var (

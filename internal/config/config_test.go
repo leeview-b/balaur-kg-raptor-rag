@@ -81,6 +81,33 @@ func TestLoad_EnvSubstitutionMissingVarIsEmpty(t *testing.T) {
 	}
 }
 
+// TestLoad_EnvSubstitutionEmbedded covers ${VAR} references embedded within a
+// larger value (not just whole-value substitution), which os.Expand handles.
+func TestLoad_EnvSubstitutionEmbedded(t *testing.T) {
+	t.Setenv("TEST_OLLAMA_HOST", "ollama.internal")
+	t.Setenv("TEST_OLLAMA_PORT", "12345")
+	const cfgText = `
+server:
+  port: 8080
+database:
+  path: balaur.db
+llm:
+  default: ollama
+  providers:
+    ollama:
+      base_url: http://${TEST_OLLAMA_HOST}:${TEST_OLLAMA_PORT}
+      completion_model: gemma3:4b
+      embedding_model: nomic-embed-text
+`
+	cfg, err := Load(writeConfig(t, cfgText))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got, want := cfg.LLM.Providers["ollama"].BaseURL, "http://ollama.internal:12345"; got != want {
+		t.Errorf("base_url = %q, want %q", got, want)
+	}
+}
+
 func TestLoad_MissingFile(t *testing.T) {
 	if _, err := Load(filepath.Join(t.TempDir(), "does-not-exist.yaml")); err == nil {
 		t.Fatal("expected error for missing config file, got nil")
@@ -123,6 +150,25 @@ database: {path: balaur.db}
 llm:
   default: bedrock
   providers: {ollama: {base_url: x}}
+`,
+		// The default provider is deep-validated: ollama here is missing both
+		// completion_model and embedding_model.
+		"default provider missing required fields": `
+server: {port: 8080}
+database: {path: balaur.db}
+llm:
+  default: ollama
+  providers: {ollama: {base_url: x}}
+`,
+		// A default anthropic with an unset api_key must fail at startup, not at
+		// the first call (finding #6).
+		"default anthropic missing api_key": `
+server: {port: 8080}
+database: {path: balaur.db}
+llm:
+  default: anthropic
+  providers:
+    anthropic: {completion_model: claude-sonnet-4-6, api_key: ""}
 `,
 	}
 	for name, content := range cases {
