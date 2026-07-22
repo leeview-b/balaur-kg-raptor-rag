@@ -18,10 +18,15 @@ type Document struct {
 // Chunk is a unit of text derived from a document, optionally carrying an
 // embedding vector and RAPTOR clustering metadata.
 type Chunk struct {
-	ID            string    `json:"id"`
-	DocumentID    string    `json:"document_id"`
-	Content       string    `json:"content"`
-	Section       string    `json:"section,omitempty"`
+	ID         string `json:"id"`
+	DocumentID string `json:"document_id"`
+	Content    string `json:"content"`
+	Section    string `json:"section,omitempty"`
+	// TokenCount carries two different measures depending on the chunk's origin:
+	// for level-0 chunks (Markdown + STIX entity descriptions) it is a word-count
+	// proxy (len(strings.Fields)); for level-1 RAPTOR summaries it is the LLM's
+	// reported OutputTokens. Treat it as approximate, and do not assume a single
+	// tokenizer, when budgeting context downstream.
 	TokenCount    int       `json:"token_count"`
 	Embedding     []byte    `json:"-"`
 	EmbedDim      int       `json:"embed_dim"`

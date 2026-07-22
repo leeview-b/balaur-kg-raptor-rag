@@ -1,5 +1,12 @@
 server:
   port: 8080
+  # api_key: ${BALAUR_API_KEY}      # Optional static bearer token required on every
+  #                                 # endpoint except /api/health. Empty (default) =
+  #                                 # unauthenticated, which is only safe on localhost.
+  #                                 # No in-process TLS: front it with a terminating
+  #                                 # proxy before exposing beyond localhost.
+  # enable_debug_endpoints: false   # Register /api/test/* (raw LLM passthrough).
+  #                                 # Default off; keep off on any exposed build.
 
 database:
   path: balaur.db
@@ -11,6 +18,10 @@ llm:
       base_url: http://localhost:11434
       completion_model: gemma3:4b
       embedding_model: nomic-embed-text
+      # Generous ceilings for CPU-bound Ollama: RAPTOR summaries and cold-start
+      # embedding batches can be slow. Omit or set 0 to use provider defaults.
+      completion_timeout_seconds: 300
+      embedding_timeout_seconds: 60
     bedrock:
       region: us-east-1
       completion_model: anthropic.claude-3-haiku-20240307-v1:0

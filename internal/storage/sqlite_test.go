@@ -161,9 +161,9 @@ func TestInsertAndGetEntity(t *testing.T) {
 	ctx := context.Background()
 
 	ent := &Entity{
-		StixID:     "intrusion-set--abc",
-		Name:       "APT29",
-		EntityType: "THREAT_ACTOR",
+		StixID:      "intrusion-set--abc",
+		Name:        "APT29",
+		EntityType:  "THREAT_ACTOR",
 		Description: "Cozy Bear",
 	}
 	if err := r.InsertEntity(ctx, ent); err != nil {

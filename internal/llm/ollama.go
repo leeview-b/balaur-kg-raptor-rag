@@ -12,26 +12,43 @@ import (
 	"time"
 )
 
+// Default per-request timeouts, used when the config supplies a non-positive
+// value. They are deliberately generous: RAPTOR summarization of a large cluster
+// on a CPU-bound Ollama can take well over a minute, and a cold model load makes
+// the first embedding batch slow. Override via config (see ProviderConfig) to
+// tune for a given deployment.
 const (
-	completionTimeout = 30 * time.Second
-	embeddingTimeout  = 15 * time.Second
+	defaultCompletionTimeout = 120 * time.Second
+	defaultEmbeddingTimeout  = 60 * time.Second
 )
 
 // OllamaProvider implements Provider against a local Ollama REST API.
 type OllamaProvider struct {
-	baseURL         string
-	completionModel string
-	embeddingModel  string
-	httpClient      *http.Client
+	baseURL           string
+	completionModel   string
+	embeddingModel    string
+	completionTimeout time.Duration
+	embeddingTimeout  time.Duration
+	httpClient        *http.Client
 }
 
-// NewOllamaProvider constructs an OllamaProvider for the given base URL and models.
-func NewOllamaProvider(baseURL, completionModel, embeddingModel string) *OllamaProvider {
+// NewOllamaProvider constructs an OllamaProvider for the given base URL and
+// models. A non-positive completionTimeout or embeddingTimeout falls back to the
+// package default, so callers that do not tune timeouts still get sane values.
+func NewOllamaProvider(baseURL, completionModel, embeddingModel string, completionTimeout, embeddingTimeout time.Duration) *OllamaProvider {
+	if completionTimeout <= 0 {
+		completionTimeout = defaultCompletionTimeout
+	}
+	if embeddingTimeout <= 0 {
+		embeddingTimeout = defaultEmbeddingTimeout
+	}
 	return &OllamaProvider{
-		baseURL:         strings.TrimRight(baseURL, "/"),
-		completionModel: completionModel,
-		embeddingModel:  embeddingModel,
-		httpClient:      &http.Client{},
+		baseURL:           strings.TrimRight(baseURL, "/"),
+		completionModel:   completionModel,
+		embeddingModel:    embeddingModel,
+		completionTimeout: completionTimeout,
+		embeddingTimeout:  embeddingTimeout,
+		httpClient:        &http.Client{},
 	}
 }
 
@@ -76,7 +93,7 @@ func (p *OllamaProvider) Complete(ctx context.Context, req CompletionRequest) (*
 	}
 
 	var out ollamaGenerateResponse
-	if err := p.doJSON(ctx, completionTimeout, "/api/generate", body, &out); err != nil {
+	if err := p.doJSON(ctx, p.completionTimeout, "/api/generate", body, &out); err != nil {
 		return nil, fmt.Errorf("ollama completion: %w", err)
 	}
 
@@ -118,7 +135,7 @@ func (p *OllamaProvider) Embed(ctx context.Context, texts []string) ([][]float64
 
 	start := time.Now()
 	var out ollamaEmbedResponse
-	if err := p.doJSON(ctx, embeddingTimeout, "/api/embed", body, &out); err != nil {
+	if err := p.doJSON(ctx, p.embeddingTimeout, "/api/embed", body, &out); err != nil {
 		return nil, fmt.Errorf("ollama embed: %w", err)
 	}
 

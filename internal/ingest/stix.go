@@ -41,13 +41,26 @@ var stixRelToRelType = map[string]string{
 	"revoked-by":      "REVOKED_BY",
 }
 
+// stixStore is the narrow slice of the storage layer the STIX ingester needs,
+// defined consumer-side so it depends on these seven methods rather than the
+// whole *storage.Repository surface.
+type stixStore interface {
+	InsertDocument(ctx context.Context, doc *storage.Document) error
+	ListEntities(ctx context.Context, entityType string, limit, offset int) ([]storage.Entity, error)
+	InsertEntities(ctx context.Context, entities []storage.Entity) error
+	GetRelationshipCount(ctx context.Context) (int, error)
+	InsertRelationships(ctx context.Context, rels []storage.Relationship) error
+	InsertChunks(ctx context.Context, chunks []storage.Chunk) error
+	LinkChunkEntities(ctx context.Context, links []storage.ChunkEntity) error
+}
+
 // STIXIngester parses a STIX 2.1 bundle and stores entities/relationships.
 type STIXIngester struct {
-	repo *storage.Repository
+	repo stixStore
 }
 
 // NewSTIXIngester constructs a STIXIngester backed by the given repository.
-func NewSTIXIngester(repo *storage.Repository) *STIXIngester {
+func NewSTIXIngester(repo stixStore) *STIXIngester {
 	return &STIXIngester{repo: repo}
 }
 
